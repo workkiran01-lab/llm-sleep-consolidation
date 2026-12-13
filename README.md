@@ -1,4 +1,4 @@
-> **Attribution:** The original base demo in this repository was provided by [SOURCE] and is preserved unmodified in the initial commit. All extensions and later changes are mine and are documented in the commit history.
+> **Attribution:** The original base demo in this repository was provided by Muse and is preserved unmodified in the initial commit. All extensions and later changes are mine and are documented in the commit history.
 
 # Mini Sleep-Cycle Demo
 
