@@ -60,6 +60,7 @@ python sleep_demo.py --model Qwen/Qwen2.5-1.5B-Instruct   # default
 python sleep_demo.py --model Qwen/Qwen2.5-3B-Instruct     # stronger, slower
 python sleep_demo.py --epochs 3                            # sleep longer
 python sleep_demo.py --skip-dreams                         # train on facts directly (ablation)
+python sleep_demo.py --out-dir runs/r1                     # where results.md and sleep_out/ go
 ```
 
 First run downloads the model (~3 GB for the 1.5B). A full cycle takes
@@ -77,6 +78,12 @@ on CPU only.
 | Catastrophic forgetting check | General quiz scored before vs. after sleep |
 | Hope multi-rate memory | *Not reproduced* — no public code exists; a single LoRA adapter plays the role of the "new memory block" |
 
+Scoring: an answer counts as correct when at least half of the expected
+keywords appear as whole words (case-insensitive, plurals and thousands
+separators allowed), so "2" no longer matches "12" and "Au" no longer matches
+"Australia". During sleep the loss covers only the answer tokens; the system
+prompt and question are masked out.
+
 Honest limits: the paper used custom architectures and RL-based dreaming
 with gradient-scored example selection. This demo keeps the *structure*
 (wake → dream → consolidate → measure forgetting) with commodity tools —
@@ -88,8 +95,21 @@ which is exactly what makes it a good learning project.
 - `facts.json` — 20 invented facts about the fictional planet Thalassa-9,
   each with a test question and expected answer keywords
 - `general_questions.json` — 15 general-knowledge questions (forgetting control)
-- `requirements.txt` — torch, transformers, peft, accelerate
+- `requirements.txt` — torch, transformers (4.56+), peft, accelerate
+- `requirements-dev.txt` and `tests/` — offline tests, run in CI on every push
 - `results.md` — generated after a run
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+The tests never download a model. They cover scoring, the data files, prompt
+masking, batching and dream parsing, and run the full wake → dream → sleep →
+morning cycle on a tiny randomly initialised Qwen2-architecture model built in
+memory (about 30 seconds on a laptop CPU).
 
 ## Ideas to extend it 
 

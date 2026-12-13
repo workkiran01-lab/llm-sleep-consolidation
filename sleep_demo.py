@@ -27,6 +27,7 @@ from transformers import (AutoModelForCausalLM, AutoTokenizer,
                           Trainer, TrainingArguments)
 
 HERE = Path(__file__).parent
+SYSTEM_PROMPT = "You are a helpful assistant. Answer briefly and directly."
 random.seed(7)
 torch.manual_seed(7)
 
@@ -63,22 +64,35 @@ def chat(tok, system: str, user: str) -> str:
 @torch.no_grad()
 def generate(model, tok, prompt: str, max_new: int = 80) -> str:
     device = next(model.parameters()).device
-    ids = tok(prompt, return_tensors="pt").to(device)
+    # The chat template already contains the special tokens.
+    ids = tok(prompt, return_tensors="pt", add_special_tokens=False).to(device)
     out = model.generate(**ids, max_new_tokens=max_new, do_sample=False,
                          pad_token_id=tok.pad_token_id)
     return tok.decode(out[0][ids["input_ids"].shape[1]:],
                       skip_special_tokens=True).strip()
 
 
+def _normalize(text: str) -> str:
+    # Lower-case and drop thousands separators, so "9,314" matches "9314".
+    return re.sub(r"(?<=\d),(?=\d{3}\b)", "", text.lower())
+
+
+def keyword_hit(response: str, keyword: str) -> bool:
+    """Whole-word, case-insensitive match, so "2" does not match "12" and
+    "Au" does not match "Australia"."""
+    # An optional plural ending lets "glass eel" match "glass eels".
+    pattern = r"(?<!\w)" + re.escape(_normalize(keyword)) + r"(?:e?s)?(?!\w)"
+    return re.search(pattern, _normalize(response)) is not None
+
+
 def score_answer(response: str, keywords: list[str]) -> bool:
     """Liberal scoring: at least half the expected keywords appear."""
-    r = response.lower()
-    hits = sum(1 for k in keywords if k.lower() in r)
+    hits = sum(1 for k in keywords if keyword_hit(response, k))
     return hits >= max(1, (len(keywords) + 1) // 2)
 
 
 def run_quiz(model, tok, items, context: str | None, label: str) -> float:
-    sys_prompt = "You are a helpful assistant. Answer briefly and directly."
+    sys_prompt = SYSTEM_PROMPT
     correct = 0
     for it in items:
         user = it["question"]
@@ -155,21 +169,29 @@ REPLAY = [
 # ----------------------------------------------------------------------------
 
 class QADataset(Dataset):
+    """Chat-formatted Q&A rows. The loss covers only the answer (and its EOS):
+    prompt tokens are labelled -100, so sleep consolidates the answers instead
+    of also teaching the model to reproduce the system prompt and question."""
+
     def __init__(self, pairs, tok, max_len: int = 256):
         self.rows = []
         for p in pairs:
-            text = chat(tok, "You are a helpful assistant. Answer briefly and directly.",
-                        p["question"]) + p["answer"] + tok.eos_token
-            ids = tok(text, truncation=True, max_length=max_len)["input_ids"]
-            self.rows.append(ids)
-        self.tok = tok
+            prompt = chat(tok, SYSTEM_PROMPT, p["question"])
+            prompt_ids = tok(prompt, add_special_tokens=False)["input_ids"]
+            answer_ids = tok(p["answer"] + tok.eos_token,
+                             add_special_tokens=False)["input_ids"]
+            ids = (prompt_ids + answer_ids)[:max_len]
+            labels = ([-100] * len(prompt_ids) + answer_ids)[:max_len]
+            if all(label == -100 for label in labels):
+                continue  # answer truncated away entirely: nothing to learn
+            self.rows.append((ids, labels))
 
     def __len__(self):
         return len(self.rows)
 
     def __getitem__(self, i):
-        ids = self.rows[i]
-        return {"input_ids": ids, "labels": list(ids)}
+        ids, labels = self.rows[i]
+        return {"input_ids": ids, "labels": list(labels)}
 
 
 def collate(batch, pad_id):
@@ -218,13 +240,15 @@ def sleep(model, tok, pairs, epochs: int, out_dir: Path):
 # Main cycle
 # ----------------------------------------------------------------------------
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--epochs", type=int, default=3)
     ap.add_argument("--skip-dreams", action="store_true",
                     help="Ablation: train on the raw facts instead of dreams")
-    args = ap.parse_args()
+    ap.add_argument("--out-dir", type=Path, default=HERE,
+                    help="Where to write results.md and the sleep_out/ trainer folder")
+    args = ap.parse_args(argv)
 
     facts = json.loads((HERE / "facts.json").read_text())
     general = json.loads((HERE / "general_questions.json").read_text())
@@ -254,7 +278,7 @@ def main():
     print(f"Training set: {len(train_pairs)} examples (incl. {len(REPLAY)} replay)")
 
     print("\n=== SLEEP PHASE (consolidation into weights) ===")
-    model = sleep(model, tok, train_pairs, args.epochs, HERE / "sleep_out")
+    model = sleep(model, tok, train_pairs, args.epochs, args.out_dir / "sleep_out")
 
     print("\n=== MORNING AFTER (no context — is it in the weights?) ===")
     results["new_facts_after_sleep"] = run_quiz(model, tok, facts, None, "New facts, after sleep")
@@ -277,8 +301,10 @@ def main():
     for k, v in results.items():
         lines.append(f"| {k.replace('_', ' ')} | {v:.0f}% |")
     lines.append(f"| forgetting (general, before − after) | {forgetting:+.0f} pts |")
-    (HERE / "results.md").write_text("\n".join(lines) + "\n")
-    print("Saved results.md")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    (args.out_dir / "results.md").write_text("\n".join(lines) + "\n")
+    print(f"Saved {args.out_dir / 'results.md'}")
+    return 0
 
 
 if __name__ == "__main__":

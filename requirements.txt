@@ -1,4 +1,4 @@
 torch>=2.2
-transformers>=4.44
+transformers>=4.56  # from_pretrained(dtype=...) needs 4.56+
 peft>=0.12
 accelerate>=0.33
